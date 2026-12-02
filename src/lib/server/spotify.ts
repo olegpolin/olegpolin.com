@@ -238,7 +238,8 @@ async function poll(at: number): Promise<NowPlaying | null> {
   try {
     value = await fetchNowPlaying();
   } catch (cause) {
-    console.error('[spotify]', cause);
+    // As a string: Workers Logs keeps only the stack frames of a logged Error, not its message.
+    console.error(`[spotify] ${cause}`);
     value = fallback();
   }
   result = { value, at }; // dated from the start, so a client's next tick finds it stale
