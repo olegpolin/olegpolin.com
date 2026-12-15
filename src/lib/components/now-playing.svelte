@@ -2,11 +2,13 @@
   The live Spotify widget on the About page: the track playing right now, else the last one
   played and how long ago, else an empty state. Every state is a 68 px row so nothing shifts
   between them; only a playing track adds a progress line to its text, making that row taller.
+  The top artists and songs of the past month follow below it.
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
   import { browser } from '$app/env';
   import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
+  import TopItems from '#lib/components/top-items.svelte';
   import { getNowPlaying } from '#lib/spotify.remote.ts';
   import { clock, timeAgo } from '#lib/time.ts';
   import type { NowPlaying } from '#lib/server/spotify.ts';
@@ -155,6 +157,7 @@
       </div>
     {/if}
   </div>
+  <TopItems />
 </section>
 
 <style>
