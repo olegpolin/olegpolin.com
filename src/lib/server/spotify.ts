@@ -49,14 +49,20 @@ export interface TopItem {
   name: string;
   /** A song's artists. */
   by?: string;
+  image?: string;
   url?: string;
+}
+
+interface SpotifyImage {
+  url: string;
+  width: number | null;
 }
 
 interface SpotifyTrack {
   name: string;
   duration_ms: number;
   artists: { name: string }[];
-  album: { images: { url: string; width: number | null }[] };
+  album: { images: SpotifyImage[] };
   external_urls: { spotify?: string };
 }
 
@@ -151,21 +157,24 @@ function pause(retryAfter: string | null, body: string) {
   nextPollAt = Math.max(nextPollAt, Date.now() + ms); // never shorten a pause already in force
 }
 
+/** The URL of the image closest to `width` px wide. */
+function pickImage(images: SpotifyImage[], width: number) {
+  const distance = (image: SpotifyImage) => Math.abs((image.width ?? 0) - width);
+  return [...images].sort((a, b) => distance(a) - distance(b))[0]?.url;
+}
+
 function normalise(
   track: SpotifyTrack,
   isPlaying: boolean,
   playedAt: number | null,
   progressMs: number | null = null
 ): NowPlaying {
-  // Album art comes as 640/300/64 px; the widget shows it at 64 px, so 300 is plenty.
-  const images = [...track.album.images].sort(
-    (a, b) => Math.abs((a.width ?? 0) - 300) - Math.abs((b.width ?? 0) - 300)
-  );
   return {
     isPlaying,
     title: track.name,
     artists: track.artists.map((a) => a.name).join(', '),
-    image: images[0]?.url ?? null,
+    // Album art comes as 640/300/64 px; the widget shows it at 64 px, so 300 is plenty.
+    image: pickImage(track.album.images, 300) ?? null,
     url: track.external_urls.spotify ?? null,
     playedAt,
     durationMs: track.duration_ms,
@@ -268,18 +277,21 @@ export async function readTop() {
   nextTopAt = Date.now() + TOP_RETRY_MS; // set first, so requests arriving meanwhile don't fetch too
   try {
     const query = '?time_range=short_term&limit=5';
-    const artists = await api<{ items: Pick<SpotifyTrack, 'name' | 'external_urls'>[] }>(
-      `/top/artists${query}`
-    );
+    const artists = await api<{
+      items: { name: string; images: SpotifyImage[]; external_urls: { spotify?: string } }[];
+    }>(`/top/artists${query}`);
     const songs = await api<{ items: SpotifyTrack[] }>(`/top/tracks${query}`);
+    // Shown at 40 px, so ask for twice that.
     top = {
       artists: (artists?.items ?? []).map((artist) => ({
         name: artist.name,
+        image: pickImage(artist.images, 80),
         url: artist.external_urls.spotify
       })),
       songs: (songs?.items ?? []).map((song) => ({
         name: song.name,
         by: song.artists.map((a) => a.name).join(', '),
+        image: pickImage(song.album.images, 80),
         url: song.external_urls.spotify
       }))
     };
