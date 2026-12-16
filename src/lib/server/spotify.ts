@@ -82,8 +82,6 @@ const QUOTA_PAUSE_MS = 60 * 60_000;
 const MAX_PAUSE_MS = 24 * 60 * 60_000;
 /** How long the top artists and songs are reused. They cover four weeks, so they change slowly. */
 const TOP_MS = 24 * 60 * 60_000;
-/** How long to wait after failing to fetch them, the same as for a quota 429. */
-const TOP_RETRY_MS = QUOTA_PAUSE_MS;
 
 let token: { value: string; expiresAt: number } | null = null;
 let result: { value: NowPlaying | null; at: number } | null = null;
@@ -274,7 +272,7 @@ async function poll(at: number): Promise<NowPlaying | null> {
  */
 export async function readTop() {
   if (!isConfigured() || Date.now() < nextTopAt) return top;
-  nextTopAt = Date.now() + TOP_RETRY_MS; // set first, so requests arriving meanwhile don't fetch too
+  nextTopAt = Date.now() + CACHE_MS; // set first, so requests arriving meanwhile don't fetch too
   try {
     const query = '?time_range=short_term&limit=5';
     const artists = await api<{
@@ -297,6 +295,7 @@ export async function readTop() {
     };
     nextTopAt = Date.now() + TOP_MS;
   } catch (cause) {
+    nextTopAt = Math.max(nextTopAt, nextPollAt); // wait out a 429's pause
     console.error(`[spotify] ${cause}`);
   }
   return top;
