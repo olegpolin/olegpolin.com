@@ -1,16 +1,16 @@
 /*
-  Spotify Web API client for the now-playing widget. Server only.
+  Spotify Web API client for the widget on the About page. Server only.
 
   It needs SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET and SPOTIFY_REFRESH_TOKEN. The first two
   come from the app at developer.spotify.com/dashboard.
   Development Mode has a small, undocumented quota shared by every app on the account. Going
   over it returns 429 QUOTA_EXCEEDED for hours, so a 429 pauses polling for its Retry-After.
   Refresh tokens expire six months after authorizing, so repeat these steps twice a year,
-  or whenever the log shows `invalid_grant`:
+  or whenever the log shows `invalid_grant`, or a 403 for a scope the token lacks:
 
   1. In the app's settings, add the redirect URI http://127.0.0.1:8888/callback and save.
   2. Open this URL, signed in as the account to show, and click Agree:
-     https://accounts.spotify.com/authorize?client_id=<CLIENT_ID>&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8888%2Fcallback&scope=user-read-currently-playing%20user-read-recently-played
+     https://accounts.spotify.com/authorize?client_id=<CLIENT_ID>&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8888%2Fcallback&scope=user-read-currently-playing%20user-read-recently-played%20user-top-read
      The browser lands on an unreachable 127.0.0.1 page; copy the `code` from its address bar.
   3. Within a minute, exchange it:
      curl -u "<CLIENT_ID>:<CLIENT_SECRET>" -d grant_type=authorization_code -d code=<CODE> -d redirect_uri=http://127.0.0.1:8888/callback https://accounts.spotify.com/api/token
@@ -45,16 +45,29 @@ export interface NowPlaying {
   progressMs: number | null;
 }
 
+export interface TopItem {
+  name: string;
+  /** A song's artists. */
+  by?: string;
+  image?: string;
+  url?: string;
+}
+
+interface SpotifyImage {
+  url: string;
+  width: number | null;
+}
+
 interface SpotifyTrack {
   name: string;
   duration_ms: number;
   artists: { name: string }[];
-  album: { images: { url: string; width: number | null }[] };
+  album: { images: SpotifyImage[] };
   external_urls: { spotify?: string };
 }
 
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
-const API_URL = 'https://api.spotify.com/v1/me/player';
+const API_URL = 'https://api.spotify.com/v1/me';
 const TIMEOUT_MS = 10_000;
 /**
  * How long one result is shared. Just under the widget's 60 s refresh, so one viewer's every
@@ -67,6 +80,8 @@ const RECENT_MS = 5 * 60_000;
 const QUOTA_PAUSE_MS = 60 * 60_000;
 /** The most any Retry-After is trusted for, so a bogus value cannot stall an isolate for good. */
 const MAX_PAUSE_MS = 24 * 60 * 60_000;
+/** How long the top artists and songs are reused. They cover four weeks, so they change slowly. */
+const TOP_MS = 24 * 60 * 60_000;
 
 let token: { value: string; expiresAt: number } | null = null;
 let result: { value: NowPlaying | null; at: number } | null = null;
@@ -83,6 +98,8 @@ let recentCheckedAt = 0;
 let nextPollAt = 0;
 /** The poll in progress, shared by every request that arrives while it runs. */
 let inflight: Promise<NowPlaying | null> | null = null;
+let top: { artists: TopItem[]; songs: TopItem[] } | null = null;
+let nextTopAt = 0;
 
 function isConfigured() {
   return Boolean(SPOTIFY_CLIENT_ID && SPOTIFY_CLIENT_SECRET && SPOTIFY_REFRESH_TOKEN);
@@ -138,21 +155,24 @@ function pause(retryAfter: string | null, body: string) {
   nextPollAt = Math.max(nextPollAt, Date.now() + ms); // never shorten a pause already in force
 }
 
+/** The URL of the image closest to `width` px wide. */
+function pickImage(images: SpotifyImage[], width: number) {
+  const distance = (image: SpotifyImage) => Math.abs((image.width ?? 0) - width);
+  return [...images].sort((a, b) => distance(a) - distance(b))[0]?.url;
+}
+
 function normalise(
   track: SpotifyTrack,
   isPlaying: boolean,
   playedAt: number | null,
   progressMs: number | null = null
 ): NowPlaying {
-  // Album art comes as 640/300/64 px; the widget shows it at 64 px, so 300 is plenty.
-  const images = [...track.album.images].sort(
-    (a, b) => Math.abs((a.width ?? 0) - 300) - Math.abs((b.width ?? 0) - 300)
-  );
   return {
     isPlaying,
     title: track.name,
     artists: track.artists.map((a) => a.name).join(', '),
-    image: images[0]?.url ?? null,
+    // Album art comes as 640/300/64 px; the widget shows it at 64 px, so 300 is plenty.
+    image: pickImage(track.album.images, 300) ?? null,
     url: track.external_urls.spotify ?? null,
     playedAt,
     durationMs: track.duration_ms,
@@ -168,7 +188,7 @@ async function fetchNowPlaying(): Promise<NowPlaying | null> {
     is_playing: boolean;
     currently_playing_type: string;
     item: SpotifyTrack | null;
-  }>('/currently-playing');
+  }>('/player/currently-playing');
   // Ads and podcasts have no track item.
   if (current?.currently_playing_type === 'track' && current.item) {
     // `timestamp` is when playback last changed (play, pause, skip), so it is the pause time of
@@ -189,7 +209,7 @@ async function fetchNowPlaying(): Promise<NowPlaying | null> {
     if (recent) recentCheckedAt = Date.now();
     recentUnconfirmed = false;
     const played = await api<{ items: { track: SpotifyTrack | null; played_at: string }[] }>(
-      '/recently-played?limit=1'
+      '/player/recently-played?limit=1'
     );
     recentCheckedAt = Date.now(); // an empty history is an answer too
     const item = played?.items[0];
@@ -244,4 +264,39 @@ async function poll(at: number): Promise<NowPlaying | null> {
   }
   result = { value, at }; // dated from the start, so a client's next tick finds it stale
   return value;
+}
+
+/**
+ * The top five artists and songs of roughly the last four weeks, or null when there are none to
+ * show. Kept in isolate memory like the track; a failed fetch keeps the previous lists.
+ */
+export async function readTop() {
+  if (!isConfigured() || Date.now() < nextTopAt) return top;
+  nextTopAt = Date.now() + CACHE_MS; // set first, so requests arriving meanwhile don't fetch too
+  try {
+    const query = '?time_range=short_term&limit=5';
+    const artists = await api<{
+      items: { name: string; images: SpotifyImage[]; external_urls: { spotify?: string } }[];
+    }>(`/top/artists${query}`);
+    const songs = await api<{ items: SpotifyTrack[] }>(`/top/tracks${query}`);
+    // Shown at 40 px, so ask for twice that.
+    top = {
+      artists: (artists?.items ?? []).map((artist) => ({
+        name: artist.name,
+        image: pickImage(artist.images, 80),
+        url: artist.external_urls.spotify
+      })),
+      songs: (songs?.items ?? []).map((song) => ({
+        name: song.name,
+        by: song.artists.map((a) => a.name).join(', '),
+        image: pickImage(song.album.images, 80),
+        url: song.external_urls.spotify
+      }))
+    };
+    nextTopAt = Date.now() + TOP_MS;
+  } catch (cause) {
+    nextTopAt = Math.max(nextTopAt, nextPollAt); // wait out a 429's pause
+    console.error(`[spotify] ${cause}`);
+  }
+  return top;
 }
