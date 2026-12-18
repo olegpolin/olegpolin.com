@@ -2,6 +2,7 @@
   import Seo from '#lib/components/seo.svelte';
   import { Button } from '#lib/components/ui/button/index.ts';
   import ArrowLink from '#lib/components/arrow-link.svelte';
+  import Contact from '#lib/components/contact.svelte';
   import CopyEmail from '#lib/components/copy-email.svelte';
   import DashedRule from '#lib/components/dashed-rule.svelte';
   import Selection from '#lib/components/selection.svelte';
@@ -98,5 +99,9 @@
     <ArrowLink href="/about" class="mt-4">About me</ArrowLink>
   </div>
 </section>
+
+<DashedRule />
+
+<Contact line="Building a startup? I'd like to help." />
 
 <DashedRule />

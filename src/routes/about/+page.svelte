@@ -106,6 +106,6 @@
 
 <DashedRule />
 
-<Contact line="Thanks for reading this far. Say hello." />
+<Contact line="Thanks for reading this far. Building something early? Say hello." />
 
 <DashedRule />
