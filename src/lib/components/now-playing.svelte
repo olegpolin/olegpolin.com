@@ -6,6 +6,7 @@
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { createSubscriber } from 'svelte/reactivity';
   import { browser } from '$app/env';
   import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
   import TopItems from '#lib/components/top-items.svelte';
@@ -19,9 +20,18 @@
 
   // Browser only, so SSR never starts or waits on a Spotify poll.
   const nowPlaying = browser ? getNowPlaying() : null;
-  // The clock behind "last played 3 minutes ago". Advanced on every tick and on coming back to
-  // the tab, so the label keeps up even while refreshes are skipped or fail.
-  let now = $state(Date.now());
+
+  // The clock behind the progress line and "last played 3 minutes ago". Whatever reads it re-runs
+  // every second, so both keep up even while refreshes are skipped or fail, and the timer only
+  // runs while something on screen is reading it.
+  const tick = createSubscriber((update) => {
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  });
+  function now() {
+    tick();
+    return Date.now();
+  }
 
   // A refresh keeps `current` until a new value arrives, and a failed one only sets `error`, so
   // the card never blanks. While refreshes fail, stop claiming the track is still playing, or
@@ -34,7 +44,7 @@
 
   function label(track: NowPlaying) {
     if (track.isPlaying) return 'now playing';
-    return track.playedAt === null ? 'last played' : `last played ${timeAgo(track.playedAt, now)}`;
+    return track.playedAt === null ? 'last played' : `last played ${timeAgo(track.playedAt, now())}`;
   }
 
   // Where a playing track is now, in ms, extrapolated from the poll that measured it; null for
@@ -42,20 +52,10 @@
   function elapsed(track: NowPlaying) {
     if (!track.isPlaying || track.progressMs === null || track.playedAt === null) return null;
     if (!track.durationMs) return null;
-    return Math.min(Math.max(0, track.progressMs + now - track.playedAt), track.durationMs);
+    return Math.min(Math.max(0, track.progressMs + now() - track.playedAt), track.durationMs);
   }
 
-  // Tick every second while a track plays, so the progress line moves between refreshes. Keyed
-  // on a boolean, not on `shown`: every refresh is a new object, and must not restart the timer.
-  const playing = $derived(shown?.isPlaying === true);
-  $effect(() => {
-    if (!playing) return;
-    const timer = setInterval(() => (now = Date.now()), 1000);
-    return () => clearInterval(timer);
-  });
-
   function refresh() {
-    now = Date.now();
     if (nowPlaying && !document.hidden) nowPlaying.refresh().catch(() => {});
   }
 
