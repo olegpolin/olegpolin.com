@@ -91,7 +91,7 @@
 {/snippet}
 
 {#snippet card(track: NowPlaying)}
-  {@const played = elapsed(track)}
+  {const played = $derived(elapsed(track))}
   {#if track.image}
     <img
       src={track.image}
